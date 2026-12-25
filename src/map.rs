@@ -8,8 +8,27 @@ pub fn run(root: &Path, days: u32, top: usize) -> Result<(), String> {
     let files = collect(root)?;
     let total: usize = files.iter().map(|f| f.lines).sum();
     println!("# Sightline Map ({} files, {total} LOC)\n", files.len());
-    print_subsystems(&files);
-    print_gravity_wells(&files, top);
+    let mut subs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut big = HashMap::new();
+    for f in &files {
+        let e = subs.entry(subsystem_of(&f.rel)).or_default();
+        (e.0, e.1) = (e.0 + 1, e.1 + f.lines);
+        if f.lines >= 800 && is_code_ext(&f.ext) {
+            big.insert(f.rel.clone(), f.lines);
+        }
+    }
+    let mut v: Vec<_> = subs.into_iter().collect();
+    v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let sub_rows = v
+        .into_iter()
+        .map(|(s, (n, l))| format!("{s:<28} {n:>4} files  {l:>7} LOC"))
+        .collect();
+    section("Subsystems", sub_rows);
+    let big_rows = top_counts(big, top)
+        .into_iter()
+        .map(|(r, l)| format!("{l:>6} LOC  {r}"))
+        .collect();
+    section("Gravity Wells (>= 800 LOC)", big_rows);
     print_spine_files(&files, top);
     print_invariants(&files, top);
     print_churn(root, days, top);
@@ -29,12 +48,11 @@ pub fn deps(root: &Path, file: &Path) -> Result<(), String> {
         .clone();
     let graph = import_graph(&files);
     let imports: Vec<_> = graph.get(&target).into_iter().flatten().cloned().collect();
-    let mut importers = Vec::new();
-    for (s, d) in &graph {
-        if d.contains(&target) {
-            importers.push(s.clone());
-        }
-    }
+    let importers: Vec<_> = graph
+        .iter()
+        .filter(|(_, d)| d.contains(&target))
+        .map(|(s, _)| s.clone())
+        .collect();
     println!("# Deps: {target}\n");
     section(&format!("Imports ({})", imports.len()), imports);
     section(&format!("Imported By ({})", importers.len()), importers);
@@ -49,12 +67,25 @@ fn section(title: &str, rows: Vec<String>) {
 
 fn import_graph(files: &[SourceFile]) -> BTreeMap<String, BTreeSet<String>> {
     let known: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let py_re = Regex::new(r"^\s*(?:from|import)\s+([a-zA-Z0-9_]+)").ok();
     let mut stems: HashMap<String, Vec<&str>> = HashMap::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
         if let Some(s) = f.path.file_stem().and_then(|s| s.to_str()) {
             stems.entry(s.into()).or_default().push(f.rel.as_str());
         }
     }
+    let add_stem = |dsts: &mut BTreeSet<String>, dir: &str, rel: &str, raw: &str| {
+        let s = raw
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or(raw)
+            .trim_start_matches("./");
+        if let Some(c) = stems.get(s) {
+            if let Some(h) = c.iter().find(|x| x.starts_with(dir) && **x != rel) {
+                dsts.insert((*h).into());
+            }
+        }
+    };
     let mut graph = BTreeMap::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
         let p = Path::new(&f.rel);
@@ -64,50 +95,22 @@ fn import_graph(files: &[SourceFile]) -> BTreeMap<String, BTreeSet<String>> {
                 dsts.insert(t);
             }
         }
-        if dsts.is_empty() {
-            let dir = f.rel.rsplit_once('/').map_or("", |(d, _)| d);
+        let dir = f.rel.rsplit_once('/').map_or("", |(d, _)| d);
+        if dsts.is_empty() || f.ext == "py" {
             for raw in omni_ast::extract_import_strings(p, &f.content, None) {
-                let s = raw.rsplit(['/', ':']).next().unwrap_or(&raw);
-                let s = s.trim_start_matches("./");
-                if let Some(cands) = stems.get(s) {
-                    if let Some(h) = cands.iter().find(|x| x.starts_with(dir) && **x != f.rel) {
-                        dsts.insert((*h).into());
-                    }
+                add_stem(&mut dsts, dir, &f.rel, &raw);
+            }
+        }
+        if f.ext == "py" {
+            if let Some(re) = &py_re {
+                for c in f.content.lines().filter_map(|l| re.captures(l)) {
+                    add_stem(&mut dsts, dir, &f.rel, &c[1]);
                 }
             }
         }
         graph.insert(f.rel.clone(), dsts);
     }
     graph
-}
-
-fn print_subsystems(files: &[SourceFile]) {
-    let mut subs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for f in files {
-        let e = subs.entry(subsystem_of(&f.rel)).or_default();
-        (e.0, e.1) = (e.0 + 1, e.1 + f.lines);
-    }
-    let mut v: Vec<_> = subs.into_iter().collect();
-    v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-    let mut rows = Vec::new();
-    for (s, (n, l)) in v {
-        rows.push(format!("{s:<28} {n:>4} files  {l:>7} LOC"));
-    }
-    section("Subsystems", rows);
-}
-
-fn print_gravity_wells(files: &[SourceFile], top: usize) {
-    let mut big = HashMap::new();
-    for f in files {
-        if f.lines >= 800 && is_code_ext(&f.ext) {
-            big.insert(f.rel.clone(), f.lines);
-        }
-    }
-    let mut rows = Vec::new();
-    for (r, l) in top_counts(big, top) {
-        rows.push(format!("{l:>6} LOC  {r}"));
-    }
-    section("Gravity Wells (>= 800 LOC)", rows);
 }
 
 fn top_counts(map: HashMap<String, usize>, top: usize) -> Vec<(String, usize)> {
@@ -143,17 +146,17 @@ fn print_invariants(files: &[SourceFile], top: usize) {
         for (i, line) in lines.iter().enumerate() {
             if let Some(c) = re.captures(line) {
                 let mut msg = c[2].trim().trim_end_matches("*/").trim().to_string();
-                for next in lines.iter().skip(i + 1) {
+                for next in &lines[i + 1..] {
                     let t = next.trim();
-                    let Some(cont) = t.strip_prefix("//").or_else(|| t.strip_prefix('#')) else {
+                    let Some(s) = t.strip_prefix("//").or_else(|| t.strip_prefix('#')) else {
                         break;
                     };
-                    let cont = cont.trim_start_matches('/').trim();
-                    if cont.is_empty() || re.is_match(next) {
+                    let s = s.trim_start_matches('/').trim();
+                    if s.is_empty() || re.is_match(next) {
                         break;
                     }
                     msg.push(' ');
-                    msg.push_str(cont);
+                    msg.push_str(s);
                 }
                 hits.push(format!(
                     "[{}] {}:{} — {msg}",

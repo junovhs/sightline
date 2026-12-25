@@ -551,3 +551,73 @@ fn bare_line_ranges_outline_statics_and_multiline_invariants() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn iife_unwrap_wgsl_outline_and_python_local_deps() {
+    let dir = std::env::temp_dir().join(format!("sightline-v03-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("astro")).expect("mkdir");
+
+    // 1. Single-wrapper IIFE >200 LOC with no section banners auto-unwraps 1 level
+    let mut iife = String::from("function runRuntime() {\n  function handleMsg() { return 1; }\n  function paint() { return 2; }\n");
+    for i in 0..210 {
+        iife.push_str(&format!("  // pad {i}\n"));
+    }
+    iife.push_str("}\n");
+    fs::write(dir.join("runtime.ts"), iife).expect("write runtime.ts");
+
+    // 2. WGSL file with struct and @compute kernel
+    fs::write(
+        dir.join("astro/render.wgsl"),
+        "struct Params { w: u32 }\n@compute @workgroup_size(8, 8)\nfn grade() {}\n",
+    )
+    .expect("write render.wgsl");
+
+    // 3. Python function-local import
+    fs::write(dir.join("astro/engine.py"), "def render(): pass\n").expect("write engine.py");
+    fs::write(
+        dir.join("astro/session.py"),
+        "import os\ndef load():\n    from engine import render\n    return render()\n",
+    )
+    .expect("write session.py");
+
+    let out = Command::new(bin())
+        .args([
+            "outline",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "runtime.ts",
+            "astro/render.wgsl",
+        ])
+        .output()
+        .expect("outline");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("handleMsg"), "IIFE did not unwrap: {text}");
+    assert!(
+        text.contains("struct Params"),
+        "WGSL struct missing: {text}"
+    );
+    assert!(
+        text.contains("@compute fn grade"),
+        "WGSL kernel missing: {text}"
+    );
+
+    let deps = Command::new(bin())
+        .args([
+            "deps",
+            "astro/engine.py",
+            "--root",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("deps");
+    assert!(deps.status.success());
+    assert!(
+        String::from_utf8_lossy(&deps.stdout).contains("astro/session.py"),
+        "Python function-local import missed: {}",
+        String::from_utf8_lossy(&deps.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
