@@ -371,3 +371,121 @@ fn deps_shows_forward_imports_and_reverse_importers() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn guardrails_and_disambiguation() {
+    let dir = std::env::temp_dir().join(format!("sightline-guard-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+
+    // 1. Mega-file >300 LOC triggers dump guard without --force, succeeds with --force
+    let mut big = String::new();
+    for i in 1..=320 {
+        big.push_str(&format!("// line {i}\n"));
+    }
+    fs::write(dir.join("src/large.rs"), &big).expect("write large.rs");
+    let blocked = Command::new(bin())
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/large.rs",
+        ])
+        .output()
+        .expect("read large");
+    assert!(!blocked.status.success(), "expected >300 LOC guard to fail");
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("sightline outline"));
+
+    let forced = Command::new(bin())
+        .args([
+            "read",
+            "--force",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/large.rs",
+        ])
+        .output()
+        .expect("read large --force");
+    assert!(forced.status.success());
+
+    // 2. Live uncommitted edits reflected immediately in map (invariants appear & disappear)
+    let small = dir.join("src/live.rs");
+    fs::write(&small, "// INVARIANT: keep alignment\npub fn one() {}\n").expect("write live");
+    let m1 = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map1");
+    assert!(String::from_utf8_lossy(&m1.stdout).contains("keep alignment"));
+
+    fs::write(&small, "pub fn one() {}\npub fn two() {}\n").expect("rewrite live");
+    let m2 = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map2");
+    assert!(!String::from_utf8_lossy(&m2.stdout).contains("keep alignment"));
+
+    // 3. Batched mixed targets in read: line span + symbol + small whole file
+    let mixed = Command::new(bin())
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/large.rs:L1-L3",
+            "src/live.rs:two",
+            "src/live.rs",
+        ])
+        .output()
+        .expect("read mixed");
+    assert!(mixed.status.success());
+    let mtext = String::from_utf8_lossy(&mixed.stdout);
+    assert!(mtext.contains("// src/large.rs:L1-L3"));
+    assert!(mtext.contains("// src/live.rs:L2-L2"));
+    assert!(mtext.contains("// src/live.rs:L1-L2"));
+
+    // 4. Seams: emit_to pairs event (not target), FFI, WGSL @compute, postMessage
+    fs::write(
+        dir.join("src/bridge.rs"),
+        r#"pub extern "C" fn native_entry() {}
+fn notify(app: &App) { app.emit_to("main", "board-ready", ()); }
+"#,
+    )
+    .expect("write bridge.rs");
+    fs::write(
+        dir.join("src/bridge.ts"),
+        r#"listen<string>('board-ready', () => {});
+window.postMessage({ type: 'sync' }, '*');
+"#,
+    )
+    .expect("write bridge.ts");
+    fs::write(
+        dir.join("src/kernel.wgsl"),
+        "@compute @workgroup_size(8, 8)\nfn grade_frame() {}\n",
+    )
+    .expect("write kernel.wgsl");
+
+    let seams = Command::new(bin())
+        .args(["seams", dir.to_str().expect("utf8")])
+        .output()
+        .expect("seams");
+    assert!(seams.status.success());
+    let stext = String::from_utf8_lossy(&seams.stdout);
+    assert!(
+        stext.contains("board-ready") && stext.contains("1 paired / 1 total"),
+        "emit_to failed: {stext}"
+    );
+    assert!(
+        !stext.contains("[emit-only]"),
+        "misread emit_to target as event: {stext}"
+    );
+    assert!(stext.contains("native_entry"), "missing FFI: {stext}");
+    assert!(
+        stext.contains("grade_frame"),
+        "missing WGSL kernel: {stext}"
+    );
+    assert!(
+        stext.contains("postMessage Sites (1)"),
+        "missing postMessage: {stext}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

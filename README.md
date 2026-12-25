@@ -20,6 +20,9 @@ sightline outline <file1> [file2 ...] [--all] [--root <dir>]
 
 # 4. Batched, disambiguated live source reads (file, file:symbol, file:Scope::symbol, file:L1-L2)
 sightline read <target1> [target2 ...] [--force] [--root <dir>]
+
+# 5. Live forward imports and reverse importers for a file
+sightline deps <file> [--root <dir>]
 ```
 
 ## Design rules
@@ -28,6 +31,7 @@ sightline read <target1> [target2 ...] [--force] [--root <dir>]
 - **No silent ambiguity:** `sightline read file:new` lists every matching `Scope::new` with line spans instead of silently returning the first match.
 - **Mega-file guard:** `sightline read` refuses to dump files >300 lines whole unless you pass `--force`, nudging toward `outline` + exact spans.
 - **Invariants live in code:** Tag load-bearing constraints inline with `INVARIANT:`, `CRITICAL:`, or `SAFETY:` and `sightline map` surfaces them automatically.
+- **Hard lean budget (DEC-02):** `cargo test` enforces `cargo fmt --check`, `<= 800` total LOC / `<= 28 KiB` total bytes across `src/**/*.rs`, and `<= 200` LOC / `<= 7.5 KiB` per file.
 
 ## Install
 
