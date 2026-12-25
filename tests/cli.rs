@@ -684,3 +684,42 @@ fn go_module_imports_abs_deps_and_zero_invariants() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn source_target_dir_kept_and_rust_mod_rs_spine_resolved() {
+    let dir = std::env::temp_dir().join(format!("sightline-v05-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src/target")).expect("mkdir src/target");
+    fs::create_dir_all(dir.join("src/ir")).expect("mkdir src/ir");
+    fs::create_dir_all(dir.join("target/debug")).expect("mkdir target/debug");
+
+    fs::write(dir.join("target/debug/gen.rs"), "pub fn ignored() {}\n")
+        .expect("write build artifact");
+    fs::write(dir.join("src/ir/mod.rs"), "pub struct SceneIr;\n").expect("write ir/mod.rs");
+    fs::write(
+        dir.join("src/target/gpui.rs"),
+        "use crate::ir::SceneIr;\npub fn emit(_: SceneIr) {}\n",
+    )
+    .expect("write src/target/gpui.rs");
+
+    let map = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map");
+    assert!(map.status.success());
+    let text = String::from_utf8_lossy(&map.stdout);
+    assert!(
+        text.contains("src/target/gpui.rs"),
+        "src/target/ was wrongly skipped: {text}"
+    );
+    assert!(
+        !text.contains("target/debug/gen.rs"),
+        "Cargo target/debug/ was not skipped: {text}"
+    );
+    assert!(
+        text.contains("in:1") && text.contains("src/ir/mod.rs"),
+        "src/ir/mod.rs spine missed: {text}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
