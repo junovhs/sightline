@@ -164,3 +164,67 @@ fn source_budget_enforced() {
         violations.join("\n  ")
     );
 }
+
+#[test]
+fn outline_suppresses_nested_closures_and_expands_private_heavy_files() {
+    let dir = std::env::temp_dir().join(format!("sightline-outline-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    // TS file with nested helpers inside a top-level exported function
+    fs::write(
+        dir.join("big.ts"),
+        "export interface Host { id: string }\nexport function outer() {\n  // ---- inner section ----\n  function innerHelper() { return 1; }\n  return innerHelper();\n}\n",
+    )
+    .expect("write big.ts");
+
+    // Private-heavy Rust file >200 LOC with only 1 pub fn
+    let mut rs =
+        String::from("pub fn entry() { helper_a(); }\nfn helper_a() {}\nfn helper_b() {}\n");
+    for i in 0..210 {
+        rs.push_str(&format!("// filler line {i}\n"));
+    }
+    fs::write(dir.join("priv_heavy.rs"), rs).expect("write priv_heavy.rs");
+
+    let out = Command::new(bin())
+        .args([
+            "outline",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "big.ts",
+            "priv_heavy.rs",
+        ])
+        .output()
+        .expect("outline");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("pub fn outer"), "missing outer: {text}");
+    assert!(text.contains("§ inner section"), "missing banner: {text}");
+    assert!(
+        !text.contains("innerHelper"),
+        "nested closure leaked: {text}"
+    );
+    assert!(
+        text.contains("fn helper_a"),
+        "private-heavy file did not auto-expand: {text}"
+    );
+    assert!(
+        text.contains("fn helper_b"),
+        "private-heavy file did not auto-expand: {text}"
+    );
+
+    // --all reveals nested helpers
+    let all = Command::new(bin())
+        .args([
+            "outline",
+            "--all",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "big.ts",
+        ])
+        .output()
+        .expect("outline --all");
+    assert!(String::from_utf8_lossy(&all.stdout).contains("innerHelper"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
