@@ -5,17 +5,6 @@ use std::path::Path;
 
 type LocMap = BTreeMap<String, Vec<String>>;
 
-#[derive(Default)]
-struct Seams {
-    cmds: LocMap,
-    invokes: LocMap,
-    emits: LocMap,
-    listens: LocMap,
-    ffi: Vec<(String, String)>,
-    wgsl: Vec<(String, String)>,
-    post: BTreeSet<String>,
-}
-
 pub fn run(root: &Path) -> Result<(), String> {
     let files = collect(root)?;
     let c = |p| Regex::new(p).map_err(|e| format!("regex error: {e}"));
@@ -31,68 +20,60 @@ pub fn run(root: &Path) -> Result<(), String> {
         c(r"@compute\b")?,
         c(r"\.postMessage\s*\(")?,
     );
-    let mut s = Seams::default();
-
+    let (mut cmds, mut invokes, mut emits, mut listens) =
+        (LocMap::new(), LocMap::new(), LocMap::new(), LocMap::new());
+    let (mut ffi, mut wgsl, mut post) = (Vec::new(), Vec::new(), BTreeSet::new());
     for f in &files {
-        match f.ext.as_str() {
-            "rs" => {
-                scan_attr_fn(f, &re_tauri, &re_fn, 5, |n, loc| push(&mut s.cmds, n, loc));
-                for (i, line) in f.content.lines().enumerate() {
-                    let loc = || format!("{}:{}", f.rel, i + 1);
-                    for cap in re_emit.captures_iter(line) {
-                        push(&mut s.emits, cap[1].to_string(), loc());
-                    }
-                    if let Some(cap) = re_ffi.captures(line) {
-                        s.ffi.push((cap[1].to_string(), loc()));
-                    }
+        let is_rs = f.ext == "rs";
+        let is_js = matches!(f.ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs");
+        if is_rs {
+            scan_attr_fn(f, &re_tauri, &re_fn, 5, |n, l| {
+                cmds.entry(n).or_default().push(l)
+            });
+        } else if f.ext == "wgsl" {
+            scan_attr_fn(f, &re_wgsl, &re_fn, 4, |n, loc| wgsl.push((n, loc)));
+            continue;
+        } else if !is_js {
+            continue;
+        }
+        for (i, line) in f.content.lines().enumerate() {
+            let loc = || format!("{}:{}", f.rel, i + 1);
+            if is_rs {
+                for cap in re_emit.captures_iter(line) {
+                    emits.entry(cap[1].into()).or_default().push(loc());
+                }
+                if let Some(cap) = re_ffi.captures(line) {
+                    ffi.push((cap[1].into(), loc()));
+                }
+            } else {
+                for cap in re_invoke.captures_iter(line) {
+                    invokes.entry(cap[1].into()).or_default().push(loc());
+                }
+                for cap in re_listen.captures_iter(line) {
+                    listens.entry(cap[1].into()).or_default().push(loc());
+                }
+                if re_post.is_match(line) {
+                    post.insert(loc());
                 }
             }
-            "ts" | "tsx" | "js" | "jsx" | "mjs" => {
-                for (i, line) in f.content.lines().enumerate() {
-                    let loc = || format!("{}:{}", f.rel, i + 1);
-                    for cap in re_invoke.captures_iter(line) {
-                        push(&mut s.invokes, cap[1].to_string(), loc());
-                    }
-                    for cap in re_listen.captures_iter(line) {
-                        push(&mut s.listens, cap[1].to_string(), loc());
-                    }
-                    if re_post.is_match(line) {
-                        s.post.insert(loc());
-                    }
-                }
-            }
-            "wgsl" => scan_attr_fn(f, &re_wgsl, &re_fn, 4, |n, loc| s.wgsl.push((n, loc))),
-            _ => {}
         }
     }
 
     println!("# Sightline Seams\n");
-    print_paired(
-        "Tauri Commands (Rust <-> UI)",
-        &s.cmds,
-        &s.invokes,
-        "rust-only",
-        "ui-only",
-    );
-    print_paired(
-        "Tauri Events (emit <-> listen)",
-        &s.emits,
-        &s.listens,
-        "emit-only",
-        "listen-only",
-    );
-    for (title, items) in [("C FFI Exports", &s.ffi), ("WGSL Compute Kernels", &s.wgsl)] {
+    print_paired("Tauri Commands", &cmds, &invokes, "rust-only", "ui-only");
+    print_paired("Tauri Events", &emits, &listens, "emit-only", "listen-only");
+    for (title, items) in [("C FFI Exports", &ffi), ("WGSL Compute Kernels", &wgsl)] {
         if !items.is_empty() {
             println!("## {title} ({})", items.len());
-            items
-                .iter()
-                .for_each(|(n, loc)| println!("  {n:<32} {loc}"));
+            for (n, loc) in items {
+                println!("  {n:<32} {loc}");
+            }
             println!();
         }
     }
-    if !s.post.is_empty() {
-        println!("## postMessage Sites ({})", s.post.len());
-        s.post.iter().for_each(|loc| println!("  {loc}"));
+    if !post.is_empty() {
+        println!("## postMessage Sites ({})", post.len());
+        post.iter().for_each(|loc| println!("  {loc}"));
         println!();
     }
     Ok(())
@@ -101,25 +82,21 @@ pub fn run(root: &Path) -> Result<(), String> {
 fn scan_attr_fn(
     f: &SourceFile,
     attr: &Regex,
-    fn_re: &Regex,
-    look: usize,
+    re: &Regex,
+    n: usize,
     mut hit: impl FnMut(String, String),
 ) {
-    let lines: Vec<&str> = f.content.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
+    let ls: Vec<&str> = f.content.lines().collect();
+    for (i, line) in ls.iter().enumerate() {
         if attr.is_match(line) {
-            for (off, next) in lines[i..lines.len().min(i + look)].iter().enumerate() {
-                if let Some(cap) = fn_re.captures(next) {
-                    hit(cap[1].to_string(), format!("{}:{}", f.rel, i + off + 1));
+            for (off, next) in ls[i..ls.len().min(i + n)].iter().enumerate() {
+                if let Some(c) = re.captures(next) {
+                    hit(c[1].into(), format!("{}:{}", f.rel, i + off + 1));
                     break;
                 }
             }
         }
     }
-}
-
-fn push(map: &mut LocMap, key: String, loc: String) {
-    map.entry(key).or_default().push(loc);
 }
 
 fn print_paired(title: &str, left: &LocMap, right: &LocMap, ltag: &str, rtag: &str) {

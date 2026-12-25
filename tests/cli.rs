@@ -621,3 +621,66 @@ fn iife_unwrap_wgsl_outline_and_python_local_deps() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn go_module_imports_abs_deps_and_zero_invariants() {
+    let dir = std::env::temp_dir().join(format!("sightline-v04-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("internal/core")).expect("mkdir");
+    fs::create_dir_all(dir.join("cmd/app")).expect("mkdir");
+
+    fs::write(dir.join("go.mod"), "module example.com/demo\n\ngo 1.22\n").expect("write go.mod");
+    fs::write(
+        dir.join("internal/core/core.go"),
+        "package core\nfunc Run() {}\n",
+    )
+    .expect("write core.go");
+    fs::write(
+        dir.join("cmd/app/main.go"),
+        "package main\nimport \"example.com/demo/internal/core\"\nfunc main() { core.Run() }\n",
+    )
+    .expect("write main.go");
+
+    let map = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map");
+    assert!(map.status.success());
+    let mtext = String::from_utf8_lossy(&map.stdout);
+    assert!(
+        mtext.contains("Invariants (0 tagged)"),
+        "missing explicit 0 invariants: {mtext}"
+    );
+    assert!(
+        mtext.contains("internal/core/core.go"),
+        "Go spine file missing: {mtext}"
+    );
+    assert!(
+        mtext.contains("Largest Files"),
+        "missing Largest Files section: {mtext}"
+    );
+
+    // Absolute file path in `deps` works identically to `outline`/`read`
+    let abs = dir.join("internal/core/core.go");
+    let deps = Command::new(bin())
+        .args([
+            "deps",
+            abs.to_str().expect("utf8"),
+            "--root",
+            dir.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("deps abs");
+    assert!(
+        deps.status.success(),
+        "deps abs failed: {}",
+        String::from_utf8_lossy(&deps.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&deps.stdout).contains("cmd/app/main.go"),
+        "Go reverse importer missing: {}",
+        String::from_utf8_lossy(&deps.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
