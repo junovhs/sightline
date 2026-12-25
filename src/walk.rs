@@ -12,7 +12,8 @@ pub struct SourceFile {
     pub lines: usize,
 }
 
-const SKIP: &str = ".git .venv venv node_modules dist dist-release build __pycache__ .ishoo .semmap .ruff_cache gen";
+const SKIP: &str =
+    ".git .venv venv node_modules dist-release __pycache__ .ishoo .semmap .ruff_cache";
 const EXTS: &str = "rs ts tsx js jsx mjs cjs py go c cc cpp h hpp swift wgsl css html";
 
 pub fn collect(root: &Path) -> Result<Vec<SourceFile>, String> {
