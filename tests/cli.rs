@@ -332,3 +332,42 @@ fn read_only_and_stateless() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn deps_shows_forward_imports_and_reverse_importers() {
+    let dir = std::env::temp_dir().join(format!("sightline-deps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+
+    fs::write(dir.join("src/core.ts"), "export const X = 1;\n").expect("write core");
+    fs::write(
+        dir.join("src/mid.ts"),
+        "import { X } from './core';\nexport const Y = X + 1;\n",
+    )
+    .expect("write mid");
+    fs::write(
+        dir.join("src/app.ts"),
+        "import { Y } from './mid';\nconsole.log(Y);\n",
+    )
+    .expect("write app");
+
+    let out = Command::new(bin())
+        .args(["deps", "src/mid.ts", "--root", dir.to_str().expect("utf8")])
+        .output()
+        .expect("deps");
+    assert!(
+        out.status.success(),
+        "deps failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("## Imports (1)"), "missing imports: {text}");
+    assert!(text.contains("src/core.ts"), "missing core.ts: {text}");
+    assert!(
+        text.contains("## Imported By (1)"),
+        "missing importers: {text}"
+    );
+    assert!(text.contains("src/app.ts"), "missing app.ts: {text}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

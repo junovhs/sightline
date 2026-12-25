@@ -1,18 +1,13 @@
 use crate::walk::{collect, is_code_ext, subsystem_of, SourceFile};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
 pub fn run(root: &Path, days: u32, top: usize) -> Result<(), String> {
     let files = collect(root)?;
-    let total_lines: usize = files.iter().map(|f| f.lines).sum();
-    println!(
-        "# Sightline Map ({} files, {} LOC)\n",
-        files.len(),
-        total_lines
-    );
-
+    let total: usize = files.iter().map(|f| f.lines).sum();
+    println!("# Sightline Map ({} files, {total} LOC)\n", files.len());
     print_subsystems(&files);
     print_gravity_wells(&files, top);
     print_spine_files(&files, top);
@@ -21,97 +16,121 @@ pub fn run(root: &Path, days: u32, top: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn print_subsystems(files: &[SourceFile]) {
-    let mut subs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for f in files {
-        let entry = subs.entry(subsystem_of(&f.rel)).or_default();
-        entry.0 += 1;
-        entry.1 += f.lines;
-    }
-    let mut rows: Vec<_> = subs.into_iter().collect();
-    rows.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-    println!("## Subsystems");
-    for (sub, (count, loc)) in rows {
-        println!("  {sub:<28} {count:>4} files  {loc:>7} LOC");
-    }
-    println!();
-}
-
-fn print_gravity_wells(files: &[SourceFile], top: usize) {
-    let mut big: Vec<&SourceFile> = files
+pub fn deps(root: &Path, file: &Path) -> Result<(), String> {
+    let files = collect(root)?;
+    let needle = file.to_string_lossy().replace('\\', "/");
+    let suf = format!("/{needle}");
+    let hit = files
         .iter()
-        .filter(|f| f.lines >= 800 && is_code_ext(&f.ext))
-        .collect();
-    if big.is_empty() {
-        return;
+        .find(|f| f.rel == needle || f.rel.ends_with(&suf));
+    let target = hit
+        .ok_or_else(|| format!("file '{needle}' not found"))?
+        .rel
+        .clone();
+    let graph = import_graph(&files);
+    let imports: Vec<_> = graph.get(&target).into_iter().flatten().cloned().collect();
+    let mut importers = Vec::new();
+    for (s, d) in &graph {
+        if d.contains(&target) {
+            importers.push(s.clone());
+        }
     }
-    big.sort_by(|a, b| b.lines.cmp(&a.lines));
-    println!("## Gravity Wells (>= 800 LOC — run `sightline outline <file>` before reading)");
-    for f in big.into_iter().take(top) {
-        println!("  {:>6} LOC  {}", f.lines, f.rel);
-    }
-    println!();
+    println!("# Deps: {target}\n");
+    section(&format!("Imports ({})", imports.len()), imports);
+    section(&format!("Imported By ({})", importers.len()), importers);
+    Ok(())
 }
 
-fn print_spine_files(files: &[SourceFile], top: usize) {
+fn section(title: &str, rows: Vec<String>) {
+    if !rows.is_empty() {
+        println!("## {title}\n  {}\n", rows.join("\n  "));
+    }
+}
+
+fn import_graph(files: &[SourceFile]) -> BTreeMap<String, BTreeSet<String>> {
     let known: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
-    let mut by_stem: HashMap<String, Vec<&str>> = HashMap::new();
+    let mut stems: HashMap<String, Vec<&str>> = HashMap::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
-        if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
-            by_stem
-                .entry(stem.to_string())
-                .or_default()
-                .push(f.rel.as_str());
+        if let Some(s) = f.path.file_stem().and_then(|s| s.to_str()) {
+            stems.entry(s.into()).or_default().push(f.rel.as_str());
         }
     }
-
-    let mut fan_in: HashMap<String, usize> = HashMap::new();
-    let mut lines_by_rel: HashMap<&str, usize> = HashMap::new();
-    for f in files {
-        lines_by_rel.insert(f.rel.as_str(), f.lines);
-        if !is_code_ext(&f.ext) {
-            continue;
-        }
-        let mut targets: HashSet<String> = HashSet::new();
-        for (target, _) in
-            omni_ast::resolve_imports(Path::new(&f.rel), &f.content, &known, None, None)
-        {
-            if target != f.rel {
-                targets.insert(target);
+    let mut graph = BTreeMap::new();
+    for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
+        let p = Path::new(&f.rel);
+        let mut dsts = BTreeSet::new();
+        for (t, _) in omni_ast::resolve_imports(p, &f.content, &known, None, None) {
+            if t != f.rel {
+                dsts.insert(t);
             }
         }
-        // Fallback: resolve local Rust/TS module stems when crate prefixes differ from repo root.
-        if targets.is_empty() {
+        if dsts.is_empty() {
             let dir = f.rel.rsplit_once('/').map_or("", |(d, _)| d);
-            for raw in omni_ast::extract_import_strings(Path::new(&f.rel), &f.content, None) {
-                let stem = raw
-                    .rsplit(['/', ':'])
-                    .next()
-                    .unwrap_or(&raw)
-                    .trim_start_matches("./");
-                if let Some(cands) = by_stem.get(stem) {
-                    if let Some(hit) = cands.iter().find(|c| c.starts_with(dir) && **c != f.rel) {
-                        targets.insert((*hit).to_string());
+            for raw in omni_ast::extract_import_strings(p, &f.content, None) {
+                let s = raw.rsplit(['/', ':']).next().unwrap_or(&raw);
+                let s = s.trim_start_matches("./");
+                if let Some(cands) = stems.get(s) {
+                    if let Some(h) = cands.iter().find(|x| x.starts_with(dir) && **x != f.rel) {
+                        dsts.insert((*h).into());
                     }
                 }
             }
         }
-        for t in targets {
-            *fan_in.entry(t).or_default() += 1;
+        graph.insert(f.rel.clone(), dsts);
+    }
+    graph
+}
+
+fn print_subsystems(files: &[SourceFile]) {
+    let mut subs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for f in files {
+        let e = subs.entry(subsystem_of(&f.rel)).or_default();
+        (e.0, e.1) = (e.0 + 1, e.1 + f.lines);
+    }
+    let mut v: Vec<_> = subs.into_iter().collect();
+    v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let mut rows = Vec::new();
+    for (s, (n, l)) in v {
+        rows.push(format!("{s:<28} {n:>4} files  {l:>7} LOC"));
+    }
+    section("Subsystems", rows);
+}
+
+fn print_gravity_wells(files: &[SourceFile], top: usize) {
+    let mut big = HashMap::new();
+    for f in files {
+        if f.lines >= 800 && is_code_ext(&f.ext) {
+            big.insert(f.rel.clone(), f.lines);
         }
     }
+    let mut rows = Vec::new();
+    for (r, l) in top_counts(big, top) {
+        rows.push(format!("{l:>6} LOC  {r}"));
+    }
+    section("Gravity Wells (>= 800 LOC)", rows);
+}
 
-    let mut ranked: Vec<_> = fan_in.into_iter().filter(|(_, n)| *n > 0).collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    if ranked.is_empty() {
-        return;
+fn top_counts(map: HashMap<String, usize>, top: usize) -> Vec<(String, usize)> {
+    let mut v: Vec<_> = map.into_iter().filter(|(_, n)| *n > 0).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(top);
+    v
+}
+
+fn print_spine_files(files: &[SourceFile], top: usize) {
+    let loc: HashMap<&str, usize> = files.iter().map(|f| (f.rel.as_str(), f.lines)).collect();
+    let mut fan_in: HashMap<String, usize> = HashMap::new();
+    for dsts in import_graph(files).into_values() {
+        for d in dsts {
+            *fan_in.entry(d).or_default() += 1;
+        }
     }
-    println!("## Spine Files (highest import fan-in)");
-    for (rel, count) in ranked.into_iter().take(top) {
-        let loc = lines_by_rel.get(rel.as_str()).copied().unwrap_or(0);
-        println!("  in:{count:<3} {loc:>6} LOC  {rel}");
+    let mut rows = Vec::new();
+    for (r, n) in top_counts(fan_in, top) {
+        let l = loc.get(r.as_str()).copied().unwrap_or(0);
+        rows.push(format!("in:{n:<3} {l:>6} LOC  {r}"));
     }
-    println!();
+    section("Spine Files (highest import fan-in)", rows);
 }
 
 fn print_invariants(files: &[SourceFile], top: usize) {
@@ -120,60 +139,40 @@ fn print_invariants(files: &[SourceFile], top: usize) {
     };
     let mut hits = Vec::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
-        for (idx, line) in f.content.lines().enumerate() {
-            if let Some(cap) = re.captures(line) {
-                let tag = cap.get(1).map_or("", |m| m.as_str()).to_uppercase();
-                let msg = cap
-                    .get(2)
-                    .map_or("", |m| m.as_str())
-                    .trim()
-                    .trim_end_matches("*/")
-                    .trim();
-                hits.push((format!("{}:{}", f.rel, idx + 1), tag, msg.to_string()));
+        for (i, line) in f.content.lines().enumerate() {
+            if let Some(c) = re.captures(line) {
+                let msg = c[2].trim().trim_end_matches("*/").trim();
+                hits.push(format!(
+                    "[{}] {}:{} — {msg}",
+                    c[1].to_uppercase(),
+                    f.rel,
+                    i + 1
+                ));
             }
         }
     }
-    if hits.is_empty() {
-        return;
-    }
-    println!("## Invariants ({} tagged)", hits.len());
-    for (loc, tag, msg) in hits.into_iter().take(top) {
-        println!("  [{tag}] {loc} — {msg}");
-    }
-    println!();
+    let title = format!("Invariants ({} tagged)", hits.len());
+    hits.truncate(top);
+    section(&title, hits);
 }
 
 fn print_churn(root: &Path, days: u32, top: usize) {
-    let Ok(out) = Command::new("git")
-        .args([
-            "log",
-            &format!("--since={days} days ago"),
-            "--name-only",
-            "--format=",
-        ])
-        .current_dir(root)
-        .output()
-    else {
+    let since = format!("--since={days} days ago");
+    let args = ["log", &since, "--name-only", "--format="];
+    let Ok(out) = Command::new("git").args(args).current_dir(root).output() else {
         return;
     };
-    if !out.status.success() {
-        return;
-    }
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let path = line.trim();
-        if !path.is_empty() {
-            *counts.entry(path.to_string()).or_default() += 1;
+    if out.status.success() {
+        for p in String::from_utf8_lossy(&out.stdout).lines().map(str::trim) {
+            if !p.is_empty() {
+                *counts.entry(p.into()).or_default() += 1;
+            }
         }
     }
-    let mut ranked: Vec<_> = counts.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    if ranked.is_empty() {
-        return;
+    let mut rows = Vec::new();
+    for (p, n) in top_counts(counts, top) {
+        rows.push(format!("{n:>3}x  {p}"));
     }
-    println!("## Recent Churn (last {days}d)");
-    for (path, n) in ranked.into_iter().take(top) {
-        println!("  {n:>3}x  {path}");
-    }
-    println!();
+    section(&format!("Recent Churn (last {days}d)"), rows);
 }
