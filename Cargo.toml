@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 ignore = "0.4"
-omni-ast = { path = "../omni-ast" }
+omni-ast = { git = "https://github.com/junovhs/omni-ast", rev = "b1ed809ab46ed48feb127fb31b3796e346e45d33" }
 regex = "1.10"
 
 [lints.clippy]

@@ -36,6 +36,12 @@ sightline deps <file> [--root <dir>]
 ## Install
 
 ```bash
+cargo install --git https://github.com/junovhs/sightline
+```
+
+Or from a local checkout:
+
+```bash
 cargo install --path .
 ```
 
