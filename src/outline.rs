@@ -68,6 +68,20 @@ fn outline_one(root: &Path, file: &Path, show_all: bool, re: &Regex) -> Result<(
             items.push(fmt_type(t, docs.get(&t.name)));
         }
     }
+    for s in &statics {
+        if (priv_ok || is_pub(s.visibility))
+            && (show_all || !nested(s.span.start_line, s.span.end_line))
+        {
+            let kind = if s.is_mutable { "static" } else { "const" };
+            let label = format!("{}{kind} {}", vis(s.visibility), s.name);
+            items.push((
+                s.span.start_line,
+                s.span.end_line,
+                label,
+                docs.get(&s.name).cloned(),
+            ));
+        }
+    }
     for f in &funcs {
         if (priv_ok || is_pub(f.visibility))
             && (show_all || !nested(f.span.start_line, f.span.end_line))

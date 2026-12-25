@@ -139,9 +139,22 @@ fn print_invariants(files: &[SourceFile], top: usize) {
     };
     let mut hits = Vec::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
-        for (i, line) in f.content.lines().enumerate() {
+        let lines: Vec<&str> = f.content.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
             if let Some(c) = re.captures(line) {
-                let msg = c[2].trim().trim_end_matches("*/").trim();
+                let mut msg = c[2].trim().trim_end_matches("*/").trim().to_string();
+                for next in lines.iter().skip(i + 1) {
+                    let t = next.trim();
+                    let Some(cont) = t.strip_prefix("//").or_else(|| t.strip_prefix('#')) else {
+                        break;
+                    };
+                    let cont = cont.trim_start_matches('/').trim();
+                    if cont.is_empty() || re.is_match(next) {
+                        break;
+                    }
+                    msg.push(' ');
+                    msg.push_str(cont);
+                }
                 hits.push(format!(
                     "[{}] {}:{} — {msg}",
                     c[1].to_uppercase(),

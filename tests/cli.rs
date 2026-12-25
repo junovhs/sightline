@@ -489,3 +489,65 @@ window.postMessage({ type: 'sync' }, '*');
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bare_line_ranges_outline_statics_and_multiline_invariants() {
+    let dir = std::env::temp_dir().join(format!("sightline-v02-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+
+    fs::write(
+        dir.join("src/mod.rs"),
+        "// SAFETY: first line of invariant\n// second line of invariant\npub const POOL: u64 = 512 << 20;\npub fn work() {}\n",
+    )
+    .expect("write mod.rs");
+
+    // 1. Multi-line invariant joined in map
+    let map = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map");
+    let mtext = String::from_utf8_lossy(&map.stdout);
+    assert!(
+        mtext.contains("first line of invariant second line of invariant"),
+        "multi-line invariant truncated: {mtext}"
+    );
+
+    // 2. Top-level const shown in outline
+    let outline = Command::new(bin())
+        .args([
+            "outline",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/mod.rs",
+        ])
+        .output()
+        .expect("outline");
+    let otext = String::from_utf8_lossy(&outline.stdout);
+    assert!(
+        otext.contains("pub const POOL"),
+        "missing const in outline: {otext}"
+    );
+
+    // 3. Bare numeric line ranges work in read (no L prefix required)
+    let read = Command::new(bin())
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/mod.rs:3-4",
+            "src/mod.rs:3",
+        ])
+        .output()
+        .expect("read bare range");
+    assert!(
+        read.status.success(),
+        "bare range failed: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let rtext = String::from_utf8_lossy(&read.stdout);
+    assert!(rtext.contains("// src/mod.rs:L3-L4"));
+    assert!(rtext.contains("// src/mod.rs:L3-L3"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -2,13 +2,7 @@ use std::fs;
 use std::path::Path;
 
 const MAX_WHOLE_LINES: usize = 300;
-
-struct Match {
-    kind: &'static str,
-    qualified: String,
-    start: usize,
-    end: usize,
-}
+type Hit = (&'static str, String, usize, usize);
 
 pub fn run(root: &Path, targets: &[String], force: bool) -> Result<(), String> {
     for (idx, raw) in targets.iter().enumerate() {
@@ -33,7 +27,7 @@ fn read_one(root: &Path, raw: &str, force: bool) -> Result<(), String> {
     let Some(sel) = selector else {
         if lines.len() > MAX_WHOLE_LINES && !force {
             return Err(format!(
-                "{file_str} is {} lines (> {MAX_WHOLE_LINES}). Run `sightline outline {file_str}`, pass `:L1-L2` / `:symbol`, or `--force`.",
+                "{file_str} is {} lines (> {MAX_WHOLE_LINES}). Run `sightline outline {file_str}`, pass `:1-2` / `:symbol`, or `--force`.",
                 lines.len()
             ));
         }
@@ -49,16 +43,16 @@ fn read_one(root: &Path, raw: &str, force: bool) -> Result<(), String> {
     let matches = find_symbol(&path, &content, sel);
     match matches.as_slice() {
         [] => Err(format!(
-            "symbol '{sel}' not found in {file_str}. Run `sightline outline {file_str}`."
+            "symbol '{sel}' not found in {file_str} (use file:10-20, file:symbol, or `sightline outline {file_str}`)."
         )),
-        [m] => {
-            print_slice(file_str, &lines, m.start, m.end);
+        [(_, _, s, e)] => {
+            print_slice(file_str, &lines, *s, *e);
             Ok(())
         }
         many => {
-            println!("// ambiguous symbol '{sel}' in {file_str} ({} matches — pick Scope::name or Lstart-Lend):", many.len());
-            for m in many {
-                println!("  L{}-{:<6} {:<6} {}", m.start, m.end, m.kind, m.qualified);
+            println!("// ambiguous symbol '{sel}' in {file_str} ({} matches — pick Scope::name or start-end):", many.len());
+            for (kind, qual, s, e) in many {
+                println!("  L{s}-{e:<6} {kind:<6} {qual}");
             }
             Ok(())
         }
@@ -66,7 +60,6 @@ fn read_one(root: &Path, raw: &str, force: bool) -> Result<(), String> {
 }
 
 fn split_target(raw: &str) -> (&str, Option<&str>) {
-    // Handle `file:Scope::symbol` by splitting on the first single `:` (not `::` or Windows drive `C:\`).
     let bytes = raw.as_bytes();
     for i in 0..bytes.len() {
         if bytes[i] == b':' {
@@ -81,7 +74,7 @@ fn split_target(raw: &str) -> (&str, Option<&str>) {
 }
 
 fn parse_line_range(sel: &str) -> Option<(usize, usize)> {
-    let s = sel.strip_prefix('L').or_else(|| sel.strip_prefix('l'))?;
+    let s = sel.trim_start_matches(['L', 'l']);
     if let Some((a, b)) = s.split_once('-') {
         let start = a.parse::<usize>().ok()?;
         let end = b.trim_start_matches(['L', 'l']).parse::<usize>().ok()?;
@@ -92,48 +85,30 @@ fn parse_line_range(sel: &str) -> Option<(usize, usize)> {
     }
 }
 
-fn find_symbol(path: &Path, content: &str, query: &str) -> Vec<Match> {
+fn find_symbol(path: &Path, content: &str, query: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     for f in omni_ast::extract_functions(path, content) {
-        let qualified = match &f.parent_scope {
-            Some(s) if !s.is_empty() => format!("{s}::{}", f.name),
-            _ => f.name.clone(),
-        };
-        if f.name == query || qualified == query {
-            out.push(Match {
-                kind: "fn",
-                qualified,
-                start: f.span.start_line,
-                end: f.span.end_line,
-            });
+        let scope = f.parent_scope.as_deref().filter(|s| !s.is_empty());
+        let qual = scope.map_or_else(|| f.name.clone(), |s| format!("{s}::{}", f.name));
+        if f.name == query || qual == query {
+            out.push(("fn", qual, f.span.start_line, f.span.end_line));
         }
     }
     for t in omni_ast::extract_types(path, content) {
         if t.name == query {
-            out.push(Match {
-                kind: "type",
-                qualified: t.name,
-                start: t.span.start_line,
-                end: t.span.end_line,
-            });
+            out.push(("type", t.name, t.span.start_line, t.span.end_line));
         }
     }
     for s in omni_ast::extract_statics(path, content) {
         if s.name == query {
-            out.push(Match {
-                kind: "static",
-                qualified: s.name,
-                start: s.span.start_line,
-                end: s.span.end_line,
-            });
+            out.push(("static", s.name, s.span.start_line, s.span.end_line));
         }
     }
     out
 }
 
 fn print_slice(file: &str, lines: &[&str], start: usize, end: usize) {
-    let s = start.max(1);
-    let e = end.min(lines.len());
+    let (s, e) = (start.max(1), end.min(lines.len()));
     println!("// {file}:L{s}-L{e}");
     for idx in s..=e {
         if let Some(line) = lines.get(idx - 1) {

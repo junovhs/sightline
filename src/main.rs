@@ -20,7 +20,7 @@ enum Cli {
         #[arg(long, default_value_t = 12)]
         top: usize,
     },
-    /// Extract and pair cross-runtime seams
+    /// Pair cross-runtime seams (Tauri IPC/events, C FFI, WGSL kernels, postMessage)
     Seams {
         #[arg(default_value = ".")]
         root: PathBuf,
