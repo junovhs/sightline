@@ -228,3 +228,107 @@ fn outline_suppresses_nested_closures_and_expands_private_heavy_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn read_only_and_stateless() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let dir = std::env::temp_dir().join(format!("sightline-messy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).expect("mkdir");
+
+    // Binary/non-UTF-8 file with a source extension
+    fs::write(dir.join("src/binary.rs"), [0xff_u8, 0xfe, 0x00, 0x01]).expect("write binary");
+    // Half-edited syntax error file
+    fs::write(
+        dir.join("src/broken.rs"),
+        "pub fn half_written( {\n  let x =\n",
+    )
+    .expect("write broken");
+    // Normal file with many lines to trigger BrokenPipe when piped
+    let mut big = String::new();
+    for i in 0..80 {
+        big.push_str(&format!("pub fn f_{i}() {{}}\n"));
+    }
+    fs::write(dir.join("src/many.rs"), big).expect("write many");
+
+    // Broken symlink on Unix
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(dir.join("does-not-exist.rs"), dir.join("src/dangling.rs"));
+
+    let before: Vec<_> = fs::read_dir(&dir)
+        .expect("read dir")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+
+    // Non-git dir + binary + syntax error + broken symlink must succeed cleanly
+    let map = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map");
+    assert!(
+        map.status.success(),
+        "map failed: {}",
+        String::from_utf8_lossy(&map.stderr)
+    );
+
+    let seams = Command::new(bin())
+        .args(["seams", dir.to_str().expect("utf8")])
+        .output()
+        .expect("seams");
+    assert!(seams.status.success());
+
+    // Read-only guarantee: no .sightline or index files created
+    let after: Vec<_> = fs::read_dir(&dir)
+        .expect("read dir")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(before, after, "sightline mutated target directory");
+
+    // BrokenPipe: close stdout after reading 1 byte — must exit 0 with empty stderr
+    let mut child = Command::new(bin())
+        .args([
+            "outline",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/many.rs",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn outline");
+    let mut buf = [0u8; 1];
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read(&mut buf);
+        drop(out); // closes pipe immediately
+    }
+    let status = child.wait_with_output().expect("wait");
+    assert!(
+        status.status.success(),
+        "BrokenPipe did not exit 0: {:?}",
+        status.status
+    );
+    assert!(
+        status.stderr.is_empty(),
+        "BrokenPipe emitted stderr: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+
+    // Missing file / missing symbol return non-zero with clear stderr
+    let miss = Command::new(bin())
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/nope.rs:foo",
+        ])
+        .output()
+        .expect("missing");
+    assert!(!miss.status.success());
+    assert!(String::from_utf8_lossy(&miss.stderr).contains("cannot read"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
