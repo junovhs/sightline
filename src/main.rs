@@ -9,7 +9,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "sightline", about = "Strange Systems Sightline — zero-index codebase navigation")]
+#[command(
+    name = "sightline",
+    about = "Strange Systems Sightline — zero-index codebase navigation"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -61,7 +64,11 @@ fn main() -> ExitCode {
         Cmd::Map { root, days, top } => map::run(&root, days, top),
         Cmd::Seams { root } => seams::run(&root),
         Cmd::Outline { files, all, root } => outline::run(&root, &files, all),
-        Cmd::Read { targets, force, root } => read::run(&root, &targets, force),
+        Cmd::Read {
+            targets,
+            force,
+            root,
+        } => read::run(&root, &targets, force),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,

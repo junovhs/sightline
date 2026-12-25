@@ -7,7 +7,11 @@ use std::process::Command;
 pub fn run(root: &Path, days: u32, top: usize) -> Result<(), String> {
     let files = collect(root)?;
     let total_lines: usize = files.iter().map(|f| f.lines).sum();
-    println!("# Sightline Map ({} files, {} LOC)\n", files.len(), total_lines);
+    println!(
+        "# Sightline Map ({} files, {} LOC)\n",
+        files.len(),
+        total_lines
+    );
 
     print_subsystems(&files);
     print_gravity_wells(&files, top);
@@ -34,7 +38,10 @@ fn print_subsystems(files: &[SourceFile]) {
 }
 
 fn print_gravity_wells(files: &[SourceFile], top: usize) {
-    let mut big: Vec<&SourceFile> = files.iter().filter(|f| f.lines >= 800 && is_code_ext(&f.ext)).collect();
+    let mut big: Vec<&SourceFile> = files
+        .iter()
+        .filter(|f| f.lines >= 800 && is_code_ext(&f.ext))
+        .collect();
     if big.is_empty() {
         return;
     }
@@ -51,7 +58,10 @@ fn print_spine_files(files: &[SourceFile], top: usize) {
     let mut by_stem: HashMap<String, Vec<&str>> = HashMap::new();
     for f in files.iter().filter(|f| is_code_ext(&f.ext)) {
         if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
-            by_stem.entry(stem.to_string()).or_default().push(f.rel.as_str());
+            by_stem
+                .entry(stem.to_string())
+                .or_default()
+                .push(f.rel.as_str());
         }
     }
 
@@ -63,7 +73,9 @@ fn print_spine_files(files: &[SourceFile], top: usize) {
             continue;
         }
         let mut targets: HashSet<String> = HashSet::new();
-        for (target, _) in omni_ast::resolve_imports(Path::new(&f.rel), &f.content, &known, None, None) {
+        for (target, _) in
+            omni_ast::resolve_imports(Path::new(&f.rel), &f.content, &known, None, None)
+        {
             if target != f.rel {
                 targets.insert(target);
             }
@@ -72,7 +84,11 @@ fn print_spine_files(files: &[SourceFile], top: usize) {
         if targets.is_empty() {
             let dir = f.rel.rsplit_once('/').map_or("", |(d, _)| d);
             for raw in omni_ast::extract_import_strings(Path::new(&f.rel), &f.content, None) {
-                let stem = raw.rsplit(['/', ':']).next().unwrap_or(&raw).trim_start_matches("./");
+                let stem = raw
+                    .rsplit(['/', ':'])
+                    .next()
+                    .unwrap_or(&raw)
+                    .trim_start_matches("./");
                 if let Some(cands) = by_stem.get(stem) {
                     if let Some(hit) = cands.iter().find(|c| c.starts_with(dir) && **c != f.rel) {
                         targets.insert((*hit).to_string());
@@ -107,7 +123,12 @@ fn print_invariants(files: &[SourceFile], top: usize) {
         for (idx, line) in f.content.lines().enumerate() {
             if let Some(cap) = re.captures(line) {
                 let tag = cap.get(1).map_or("", |m| m.as_str()).to_uppercase();
-                let msg = cap.get(2).map_or("", |m| m.as_str()).trim().trim_end_matches("*/").trim();
+                let msg = cap
+                    .get(2)
+                    .map_or("", |m| m.as_str())
+                    .trim()
+                    .trim_end_matches("*/")
+                    .trim();
                 hits.push((format!("{}:{}", f.rel, idx + 1), tag, msg.to_string()));
             }
         }
@@ -124,7 +145,12 @@ fn print_invariants(files: &[SourceFile], top: usize) {
 
 fn print_churn(root: &Path, days: u32, top: usize) {
     let Ok(out) = Command::new("git")
-        .args(["log", &format!("--since={days} days ago"), "--name-only", "--format="])
+        .args([
+            "log",
+            &format!("--since={days} days ago"),
+            "--name-only",
+            "--format=",
+        ])
         .current_dir(root)
         .output()
     else {

@@ -27,8 +27,7 @@ fn read_one(root: &Path, raw: &str, force: bool) -> Result<(), String> {
     } else {
         root.join(file_str)
     };
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {file_str}: {e}"))?;
+    let content = fs::read_to_string(&path).map_err(|e| format!("cannot read {file_str}: {e}"))?;
     let lines: Vec<&str> = content.lines().collect();
 
     let Some(sel) = selector else {
@@ -49,7 +48,9 @@ fn read_one(root: &Path, raw: &str, force: bool) -> Result<(), String> {
 
     let matches = find_symbol(&path, &content, sel);
     match matches.as_slice() {
-        [] => Err(format!("symbol '{sel}' not found in {file_str}. Run `sightline outline {file_str}`.")),
+        [] => Err(format!(
+            "symbol '{sel}' not found in {file_str}. Run `sightline outline {file_str}`."
+        )),
         [m] => {
             print_slice(file_str, &lines, m.start, m.end);
             Ok(())
@@ -99,17 +100,32 @@ fn find_symbol(path: &Path, content: &str, query: &str) -> Vec<Match> {
             _ => f.name.clone(),
         };
         if f.name == query || qualified == query {
-            out.push(Match { kind: "fn", qualified, start: f.span.start_line, end: f.span.end_line });
+            out.push(Match {
+                kind: "fn",
+                qualified,
+                start: f.span.start_line,
+                end: f.span.end_line,
+            });
         }
     }
     for t in omni_ast::extract_types(path, content) {
         if t.name == query {
-            out.push(Match { kind: "type", qualified: t.name, start: t.span.start_line, end: t.span.end_line });
+            out.push(Match {
+                kind: "type",
+                qualified: t.name,
+                start: t.span.start_line,
+                end: t.span.end_line,
+            });
         }
     }
     for s in omni_ast::extract_statics(path, content) {
         if s.name == query {
-            out.push(Match { kind: "static", qualified: s.name, start: s.span.start_line, end: s.span.end_line });
+            out.push(Match {
+                kind: "static",
+                qualified: s.name,
+                start: s.span.start_line,
+                end: s.span.end_line,
+            });
         }
     }
     out

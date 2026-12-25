@@ -10,27 +10,23 @@ pub struct SourceFile {
     pub lines: usize,
 }
 
-const SKIP_DIRS: &[&str] = &[
-    ".git", ".venv", "venv", "node_modules", "target", "dist", "dist-release",
-    "build", "__pycache__", ".ishoo", ".semmap", ".ruff_cache", "gen",
-];
+const SKIP_DIRS: &str = ".git .venv venv node_modules target dist dist-release build __pycache__ .ishoo .semmap .ruff_cache gen";
+const SOURCE_EXTS: &str = "rs ts tsx js jsx mjs cjs py go c cc cpp h hpp swift wgsl css html";
 
-const SOURCE_EXTS: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go",
-    "c", "cc", "cpp", "h", "hpp", "swift", "wgsl", "css", "html",
-];
+fn has_token(list: &str, item: &str) -> bool {
+    list.split_whitespace().any(|t| t == item)
+}
 
 pub fn collect(root: &Path) -> Result<Vec<SourceFile>, String> {
-    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
     let mut out = Vec::new();
     let walker = WalkBuilder::new(&root)
         .hidden(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_str().unwrap_or("");
-            !(entry.file_type().is_some_and(|t| t.is_dir()) && SKIP_DIRS.contains(&name))
+        .filter_entry(|e| {
+            let name = e.file_name().to_str().unwrap_or("");
+            !(e.file_type().is_some_and(|t| t.is_dir()) && has_token(SKIP_DIRS, name))
         })
         .build();
 
@@ -39,8 +35,12 @@ pub fn collect(root: &Path) -> Result<Vec<SourceFile>, String> {
             continue;
         }
         let path = entry.into_path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if !SOURCE_EXTS.contains(&ext.as_str()) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !has_token(SOURCE_EXTS, &ext) {
             continue;
         }
         let Ok(content) = fs::read_to_string(&path) else {
@@ -52,7 +52,13 @@ pub fn collect(root: &Path) -> Result<Vec<SourceFile>, String> {
             .to_string_lossy()
             .replace('\\', "/");
         let lines = content.lines().count();
-        out.push(SourceFile { rel, path, ext, content, lines });
+        out.push(SourceFile {
+            rel,
+            path,
+            ext,
+            content,
+            lines,
+        });
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(out)

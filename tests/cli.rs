@@ -38,20 +38,32 @@ export async function check() { return invoke<Record<string, string>>('ping'); }
     )
     .expect("write ui.ts");
 
-    let map = Command::new(bin()).args(["map", dir.to_str().expect("utf8")]).output().expect("map");
+    let map = Command::new(bin())
+        .args(["map", dir.to_str().expect("utf8")])
+        .output()
+        .expect("map");
     assert!(map.status.success());
     let map_out = String::from_utf8_lossy(&map.stdout);
     assert!(map_out.contains("INVARIANT"));
     assert!(map_out.contains("src/api.rs:2"));
 
-    let seams = Command::new(bin()).args(["seams", dir.to_str().expect("utf8")]).output().expect("seams");
+    let seams = Command::new(bin())
+        .args(["seams", dir.to_str().expect("utf8")])
+        .output()
+        .expect("seams");
     assert!(seams.status.success());
     let seams_out = String::from_utf8_lossy(&seams.stdout);
     assert!(seams_out.contains("ping"));
     assert!(seams_out.contains("1 paired / 1 total"));
 
     let outline = Command::new(bin())
-        .args(["outline", "--root", dir.to_str().expect("utf8"), "src/api.rs", "src/ui.ts"])
+        .args([
+            "outline",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/api.rs",
+            "src/ui.ts",
+        ])
         .output()
         .expect("outline");
     assert!(outline.status.success());
@@ -62,7 +74,12 @@ export async function check() { return invoke<Record<string, string>>('ping'); }
 
     // Ambiguous symbol lists all candidates instead of silently picking the first
     let ambig = Command::new(bin())
-        .args(["read", "--root", dir.to_str().expect("utf8"), "src/api.rs:new"])
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/api.rs:new",
+        ])
         .output()
         .expect("read ambig");
     assert!(ambig.status.success());
@@ -73,7 +90,12 @@ export async function check() { return invoke<Record<string, string>>('ping'); }
 
     // Qualified symbol resolves cleanly
     let exact = Command::new(bin())
-        .args(["read", "--root", dir.to_str().expect("utf8"), "src/api.rs:Beta::new"])
+        .args([
+            "read",
+            "--root",
+            dir.to_str().expect("utf8"),
+            "src/api.rs:Beta::new",
+        ])
         .output()
         .expect("read exact");
     assert!(exact.status.success());
@@ -81,4 +103,64 @@ export async function check() { return invoke<Record<string, string>>('ping'); }
     assert!(exact_out.contains("src/api.rs:L9-L9"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn source_budget_enforced() {
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read src dir").flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fmt = Command::new("cargo")
+        .args(["fmt", "--", "--check"])
+        .current_dir(root)
+        .output()
+        .expect("run cargo fmt --check");
+    assert!(
+        fmt.status.success(),
+        "cargo fmt --check failed:\n{}",
+        String::from_utf8_lossy(&fmt.stdout)
+    );
+
+    let mut files = Vec::new();
+    collect_rs(&root.join("src"), &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let (mut total_lines, mut total_bytes) = (0usize, 0usize);
+    let mut violations = Vec::new();
+    for path in &files {
+        let content = fs::read_to_string(path).expect("read src file");
+        let (lines, bytes) = (content.lines().count(), content.len());
+        total_lines += lines;
+        total_bytes += bytes;
+        let rel = path.strip_prefix(root).unwrap_or(path).display();
+        if lines > 200 {
+            violations.push(format!("{rel}: {lines} LOC > 200 per-file cap"));
+        }
+        if bytes > 7_500 {
+            violations.push(format!("{rel}: {bytes} bytes > 7500 per-file cap"));
+        }
+    }
+    if total_lines > 800 {
+        violations.push(format!("total src/: {total_lines} LOC > 800 cap"));
+    }
+    if total_bytes > 28_672 {
+        violations.push(format!("total src/: {total_bytes} bytes > 28672 cap"));
+    }
+    assert!(
+        violations.is_empty(),
+        "DEC-02 budget exceeded ({total_lines} LOC, {total_bytes} bytes):\n  {}",
+        violations.join("\n  ")
+    );
 }

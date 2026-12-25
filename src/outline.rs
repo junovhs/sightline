@@ -19,9 +19,13 @@ pub fn run(root: &Path, files: &[PathBuf], show_all: bool) -> Result<(), String>
         if idx > 0 {
             println!();
         }
-        let abs = if file.is_absolute() { file.clone() } else { root.join(file) };
-        let content = fs::read_to_string(&abs)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let abs = if file.is_absolute() {
+            file.clone()
+        } else {
+            root.join(file)
+        };
+        let content =
+            fs::read_to_string(&abs).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let total = content.lines().count();
 
         let funcs = omni_ast::extract_functions(&abs, &content);
@@ -39,7 +43,12 @@ pub fn run(root: &Path, files: &[PathBuf], show_all: bool) -> Result<(), String>
             if let Some(cap) = re_banner.captures(line) {
                 let title = cap[1].trim_matches(['-', '=', ' ']).trim();
                 if !title.is_empty() && title.len() <= 60 {
-                    items.push(Item { line: i + 1, end: i + 1, label: format!("§ {title}"), doc: None });
+                    items.push(Item {
+                        line: i + 1,
+                        end: i + 1,
+                        label: format!("§ {title}"),
+                        doc: None,
+                    });
                 }
             }
         }
@@ -61,7 +70,11 @@ pub fn run(root: &Path, files: &[PathBuf], show_all: bool) -> Result<(), String>
             total,
             types.len(),
             funcs.len(),
-            if include_priv { "" } else { ", public only; --all for private" }
+            if include_priv {
+                ""
+            } else {
+                ", public only; --all for private"
+            }
         );
         for it in items {
             let span = if it.line == it.end {
@@ -103,7 +116,12 @@ fn vis_tag(v: Visibility) -> &'static str {
 fn format_type(t: &TypeDef, doc: Option<&String>) -> Item {
     let kind = format!("{:?}", t.kind).to_lowercase();
     let label = format!("{}{kind} {}", vis_tag(t.visibility), t.name);
-    Item { line: t.span.start_line, end: t.span.end_line, label, doc: doc.cloned() }
+    Item {
+        line: t.span.start_line,
+        end: t.span.end_line,
+        label,
+        doc: doc.cloned(),
+    }
 }
 
 fn format_fn(f: &FunctionDef, doc: Option<&String>) -> Item {
@@ -111,7 +129,20 @@ fn format_fn(f: &FunctionDef, doc: Option<&String>) -> Item {
         Some(scope) if !scope.is_empty() => format!("{scope}::{}", f.name),
         _ => f.name.clone(),
     };
-    let ret = f.return_type.as_ref().map(|r| format!(" -> {}", r.text)).unwrap_or_default();
-    let label = format!("{}fn {name}({}){ret}", vis_tag(f.visibility), f.parameter_count);
-    Item { line: f.span.start_line, end: f.span.end_line, label, doc: doc.cloned() }
+    let ret = f
+        .return_type
+        .as_ref()
+        .map(|r| format!(" -> {}", r.text))
+        .unwrap_or_default();
+    let label = format!(
+        "{}fn {name}({}){ret}",
+        vis_tag(f.visibility),
+        f.parameter_count
+    );
+    Item {
+        line: f.span.start_line,
+        end: f.span.end_line,
+        label,
+        doc: doc.cloned(),
+    }
 }
