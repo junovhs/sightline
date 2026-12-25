@@ -1,0 +1,16 @@
+[package]
+name = "sightline"
+version = "0.1.0"
+edition = "2021"
+description = "Strange Systems Sightline — zero-index codebase map, seam extractor, and batched AST reader for AI agents"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+ignore = "0.4"
+omni-ast = { path = "../omni-ast" }
+regex = "1.10"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
